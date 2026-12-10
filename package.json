@@ -1,0 +1,1 @@
+{"dependencies":{"express":"^4.19.2"},"description":"Tianchang food plaza backend: shop submissions + message wall","engines":{"node":">=18"},"main":"index.js","name":"tianchang-food-backend","scripts":{"start":"node index.js"},"version":"1.0.0"}
