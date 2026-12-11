@@ -148,7 +148,7 @@ app.post('/api/ai', async (req, res) => {
         return deepseek(sys, `店铺列表（店名|人均|评分|招牌菜）：\n${list}\n\n顾客需求：${q}`, 75000);
       })(),
       workerPost('/', { q }, 90000).then(d => {
-        if (!d.answer) throw new Error('worker empty');
+        if (!d.answer || d.answer.includes('暂时没想好')) throw new Error('worker empty');
         return d.answer;
       }),
     ]);
@@ -270,6 +270,17 @@ async function refreshAmap() {
   } catch (e) { /* keep stale cache */ }
   amapRefreshing = false;
 }
+app.get('/api/amap-debug', async (req, res) => {
+  if (!AMAP_KEY) return res.json({ keySet: false });
+  try {
+    const url = 'https://restapi.amap.com/v5/place/text?' + new URLSearchParams({
+      key: AMAP_KEY, keywords: '火锅', region: '天长市', city_limit: 'true',
+      types: '050000', page_size: '5', page_num: '1', show_fields: 'business,photos',
+    });
+    const d = await (await fetch(url, { signal: AbortSignal.timeout(30000) })).json().catch(() => ({}));
+    res.json({ keySet: true, keyLen: AMAP_KEY.length, status: d.status, info: d.info, infocode: d.infocode, count: d.count, pois: (d.pois || []).length });
+  } catch (e) { res.json({ keySet: true, error: String(e).slice(0, 200) }); }
+});
 app.get('/api/amap-shops', async (req, res) => {
   let cache = null;
   try { cache = JSON.parse(fs.readFileSync(AMAP_FILE, 'utf8')); } catch (e) {}
