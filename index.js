@@ -46,7 +46,7 @@ app.get('/api/list', (req, res) => {
   res.json({ count: list.length, items: list });
 });
 
-app.post('/api/submit', (req, res) => {
+app.post('/api/submit', async (req, res) => {
   const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
   if (rateLimited(String(ip))) return res.status(429).json({ ok: false, error: '提交太频繁了，稍后再试' });
   const b = req.body || {};
@@ -57,6 +57,14 @@ app.post('/api/submit', (req, res) => {
   const content = clean(b.content, 300);
   if (!name || !content) return res.status(400).json({ ok: false, error: '店名/昵称和内容不能为空' });
   if (/https?:\/\//i.test(content + name)) return res.status(400).json({ ok: false, error: '不能带链接' });
+  try {
+    const mr = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/moderate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Origin': 'https://suzhelab.com' },
+      body: JSON.stringify({ text: name + ' ' + content }), signal: AbortSignal.timeout(20000),
+    });
+    const md = await mr.json().catch(() => ({}));
+    if (md.ok === false) return res.status(400).json({ ok: false, error: '内容未通过审核：' + (md.reason || '疑似广告') });
+  } catch (e) { /* AI 审核不可用时放行,不阻塞投稿 */ }
   const item = { type, name, phone, address, content, at: new Date().toISOString() };
   const list = load();
   list.push(item);
@@ -74,6 +82,8 @@ app.post('/api/ai', async (req, res) => {
   arr.push(now); aiHits.set(ip, arr);
   const q = clean((req.body || {}).q, 200);
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
+  const hit = aiCache.get(q);
+  if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer });
   try {
     const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/', {
       method: 'POST',
@@ -82,10 +92,44 @@ app.post('/api/ai', async (req, res) => {
       signal: AbortSignal.timeout(90000),
     });
     const d = await r.json().catch(() => ({}));
+    if (d.answer) aiCache.set(q, { at: Date.now(), answer: d.answer });
     res.status(r.ok ? 200 : 502).json(d.answer ? d : { error: d.error || 'AI 暂时忙不过来，稍后再试' });
   } catch (e) {
     res.status(502).json({ error: 'AI 暂时忙不过来，稍后再试' });
   }
+});
+
+// AI 问答缓存: 相同问题1小时内直接返回
+const aiCache = new Map();
+
+// 今日推荐: 每天只生成一次,落盘缓存
+const DAILY_FILE = path.join(__dirname, 'daily.json');
+app.get('/api/daily', async (req, res) => {
+  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  try {
+    const saved = JSON.parse(fs.readFileSync(DAILY_FILE, 'utf8'));
+    if (saved.date === today && saved.text) return res.json(saved);
+  } catch (e) {}
+  try {
+    const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/daily', { signal: AbortSignal.timeout(60000) });
+    const d = await r.json();
+    if (d.text) { fs.writeFileSync(DAILY_FILE, JSON.stringify(d)); return res.json(d); }
+    res.status(502).json({ error: '今日推荐生成失败' });
+  } catch (e) { res.status(502).json({ error: '今日推荐生成失败' }); }
+});
+
+// AI 语义搜索代理
+app.post('/api/search', async (req, res) => {
+  const q = clean((req.body || {}).q, 100);
+  if (!q) return res.status(400).json({ error: '先输入想找的' });
+  try {
+    const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/search', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Origin': 'https://suzhelab.com' },
+      body: JSON.stringify({ q }), signal: AbortSignal.timeout(30000),
+    });
+    const d = await r.json().catch(() => ({}));
+    res.status(r.ok ? 200 : 502).json(d.names ? d : { error: d.error || '搜索失败，稍后再试' });
+  } catch (e) { res.status(502).json({ error: '搜索失败，稍后再试' }); }
 });
 
 app.listen(PORT, () => console.log('listening on', PORT));
