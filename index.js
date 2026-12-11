@@ -235,12 +235,8 @@ async function refreshAmap() {
     const byId = new Map();
     for (const kw of AMAP_KEYWORDS) {
       for (let page = 1; page <= 2; page++) {
-        const url = 'https://restapi.amap.com/v5/place/text?' + new URLSearchParams({
-          key: AMAP_KEY, keywords: kw, region: '天长市', city_limit: 'true',
-          types: '050000', page_size: '25', page_num: String(page),
-          show_fields: 'business,photos',
-        });
-        const d = await (await fetch(url, { signal: AbortSignal.timeout(30000) })).json().catch(() => ({}));
+        // Altare (SG) cannot reach restapi.amap.com directly; proxy via Worker.
+        const d = await workerPost('/amap', { key: AMAP_KEY, keywords: kw, page }, 45000).catch(() => ({}));
         const pois = d.pois || [];
         for (const p of pois) {
           if (!p.id || byId.has(p.id)) continue;
@@ -273,11 +269,7 @@ async function refreshAmap() {
 app.get('/api/amap-debug', async (req, res) => {
   if (!AMAP_KEY) return res.json({ keySet: false });
   try {
-    const url = 'https://restapi.amap.com/v5/place/text?' + new URLSearchParams({
-      key: AMAP_KEY, keywords: '火锅', region: '天长市', city_limit: 'true',
-      types: '050000', page_size: '5', page_num: '1', show_fields: 'business,photos',
-    });
-    const d = await (await fetch(url, { signal: AbortSignal.timeout(30000) })).json().catch(() => ({}));
+    const d = await workerPost('/amap', { key: AMAP_KEY, keywords: '火锅', page: 1 }, 45000);
     res.json({ keySet: true, keyLen: AMAP_KEY.length, status: d.status, info: d.info, infocode: d.infocode, count: d.count, pois: (d.pois || []).length });
   } catch (e) { res.json({ keySet: true, error: String(e).slice(0, 200) }); }
 });
