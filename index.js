@@ -223,7 +223,7 @@ app.post('/api/search', async (req, res) => {
 
 // 高德自动刷新: 每周扫一遍天长餐饮 POI,落盘缓存;无 AMAP_KEY 时返回空
 const AMAP_KEY = process.env.AMAP_KEY || '';
-const AMAP_FILE = path.join(__dirname, 'amap-cache-v4.json');
+const AMAP_FILE = path.join(__dirname, 'amap-cache-v5.json');
 const AMAP_KEYWORDS = ['火锅', '烧烤', '龙虾', '面馆', '奶茶', '饭店', '农家菜', '快餐', '小吃', '蛋糕', '咖啡', '羊肉', '鱼馆', '饺子', '烧饼', '卤鹅', '麻辣烫', '西餐', '重庆小面', '小面', '拉面', '米线', '粉丝', '砂锅', '牛肉汤', '羊肉面', '汤包', '馄饨', '卤菜', '酸菜鱼', '地锅鸡', '烤鱼', '冒菜', '串串', '奶茶店', '蛋糕店', '早餐', '夜宵'];
 const CAT_RULES = [
   [/火锅|涮|串串|麻辣烫|冒菜/, '火锅'],
@@ -246,11 +246,15 @@ function refreshAmap() {
   amapRefreshing = (async () => {
     try {
     const byId = new Map();
-    // Sweep the whole Amap catering catalogue by type subdivision, all pages.
-    for (const types of ['050100','050200','050300','050400','050500','050600','050700','050800','050900','050000']) {
-      for (let page = 1; page <= 60; page++) {
+    // Union sweep: every keyword deep + every catering type subdivision.
+    const jobs = [
+      ...AMAP_KEYWORDS.map(kw => ({ keywords: kw, pages: 8 })),
+      ...['050100','050200','050300','050400','050500','050600','050700','050800','050900'].map(types => ({ types, pages: 60 })),
+    ];
+    for (const job of jobs) {
+      for (let page = 1; page <= job.pages; page++) {
         // Altare (SG) cannot reach restapi.amap.com directly; proxy via Worker.
-        const d = await workerPost('/amap', { key: AMAP_KEY, types, page }, 45000).catch(() => ({}));
+        const d = await workerPost('/amap', { key: AMAP_KEY, keywords: job.keywords, types: job.types, page }, 45000).catch(() => ({}));
         const pois = d.pois || [];
         for (const p of pois) {
           if (!p.id || byId.has(p.id)) continue;
