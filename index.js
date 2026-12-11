@@ -227,11 +227,12 @@ function guessCat(name, typ) {
   for (const [re, c] of CAT_RULES) if (re.test(name + (typ || ''))) return c;
   return '本地菜';
 }
-let amapRefreshing = false;
-async function refreshAmap() {
-  if (!AMAP_KEY || amapRefreshing) return;
-  amapRefreshing = true;
-  try {
+let amapRefreshing = null;
+function refreshAmap() {
+  if (!AMAP_KEY) return Promise.resolve();
+  if (amapRefreshing) return amapRefreshing;
+  amapRefreshing = (async () => {
+    try {
     const byId = new Map();
     for (const kw of AMAP_KEYWORDS) {
       for (let page = 1; page <= 2; page++) {
@@ -263,8 +264,9 @@ async function refreshAmap() {
     if (byId.size >= 20) {
       fs.writeFileSync(AMAP_FILE, JSON.stringify({ at: Date.now(), shops: [...byId.values()] }));
     }
-  } catch (e) { /* keep stale cache */ }
-  amapRefreshing = false;
+    } catch (e) { /* keep stale cache */ }
+  })().finally(() => { amapRefreshing = null; });
+  return amapRefreshing;
 }
 app.get('/api/amap-debug', async (req, res) => {
   if (!AMAP_KEY) return res.json({ keySet: false });
