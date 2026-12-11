@@ -1,5 +1,7 @@
-// Tianchang food plaza backend: shop submissions + message wall.
-// Runs on Altare (replaces test-app). Data stored in data.json on disk.
+// Tianchang food plaza backend: shop submissions + message wall + AI proxy.
+// Runs on Altare. Data stored in data.json on disk.
+// AI: DeepSeek V4.1 Flash via Runcomputer (env RUNCOMPUTER_KEY) races / backs up
+// Cloudflare Workers AI. Without the env key everything falls back to Workers AI.
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -7,6 +9,9 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = path.join(__dirname, 'data.json');
+const WORKER = 'https://tianchang-food-ai.suzhe917.workers.dev';
+const DATA_URL = 'https://tianchang-food.go.altare.global/';
+const DS_KEY = process.env.RUNCOMPUTER_KEY || '';
 
 app.use(express.json({ limit: '16kb' }));
 app.use((req, res, next) => {
@@ -37,8 +42,49 @@ function rateLimited(ip) {
 
 const clean = (s, max) => String(s || '').replace(/<[^>]*>/g, '').trim().slice(0, max);
 
+// ---- DeepSeek via Runcomputer (free gateway, slow: race or background only) ----
+async function deepseek(system, user, timeoutMs = 60000) {
+  if (!DS_KEY) throw new Error('no key');
+  const r = await fetch('https://api.runcomputer.id/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + DS_KEY },
+    body: JSON.stringify({
+      model: 'deepseek-v4.1-flash-1017',
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      max_tokens: 1500,
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error('deepseek ' + r.status);
+  const d = await r.json();
+  const text = ((d.choices || [])[0] || {}).message?.content || '';
+  if (!text.trim()) throw new Error('deepseek empty');
+  return text.trim();
+}
+
+async function workerPost(pathname, body, timeoutMs = 60000) {
+  const r = await fetch(WORKER + pathname, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://suzhelab.com' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('worker ' + r.status);
+  return d;
+}
+
+// ---- shop list (same source the Worker uses), cached 1h ----
+let shopCache = { at: 0, shops: [] };
+async function shops() {
+  if (Date.now() - shopCache.at < 3600 * 1000 && shopCache.shops.length) return shopCache.shops;
+  const d = await (await fetch(DATA_URL, { signal: AbortSignal.timeout(20000) })).json();
+  shopCache = { at: Date.now(), shops: d.shops || [] };
+  return shopCache.shops;
+}
+
 app.get('/', (req, res) => {
-  res.json({ ok: true, service: 'tianchang-food-backend', submissions: load().length });
+  res.json({ ok: true, service: 'tianchang-food-backend', submissions: load().length, deepseek: !!DS_KEY });
 });
 
 app.get('/api/list', (req, res) => {
@@ -58,12 +104,18 @@ app.post('/api/submit', async (req, res) => {
   if (!name || !content) return res.status(400).json({ ok: false, error: '店名/昵称和内容不能为空' });
   if (/https?:\/\//i.test(content + name)) return res.status(400).json({ ok: false, error: '不能带链接' });
   try {
-    const mr = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/moderate', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Origin': 'https://suzhelab.com' },
-      body: JSON.stringify({ text: name + ' ' + content }), signal: AbortSignal.timeout(20000),
-    });
-    const md = await mr.json().catch(() => ({}));
-    if (md.ok === false) return res.status(400).json({ ok: false, error: '内容未通过审核：' + (md.reason || '疑似广告') });
+    const verdict = await Promise.any([
+      deepseek(
+        '你是美食网站留言审核员。判断留言是否包含广告推广、联系方式（微信/QQ/手机号）、辱骂攻击、色情、赌博、刷单兼职等违规内容。正常的美食推荐、吐槽、商家自荐介绍都算通过。只回复JSON：{"ok":true} 或 {"ok":false,"reason":"简短原因"}，不要其他文字。',
+        name + ' ' + content, 45000
+      ).then(out => {
+        const m = out.match(/\{[^}]*\}/);
+        const v = m ? JSON.parse(m[0]) : { ok: true };
+        return { ok: v.ok !== false, reason: v.reason || '' };
+      }),
+      workerPost('/moderate', { text: name + ' ' + content }, 20000),
+    ]);
+    if (verdict.ok === false) return res.status(400).json({ ok: false, error: '内容未通过审核：' + (verdict.reason || '疑似广告') });
   } catch (e) { /* AI 审核不可用时放行,不阻塞投稿 */ }
   const item = { type, name, phone, address, content, at: new Date().toISOString() };
   const list = load();
@@ -72,8 +124,9 @@ app.post('/api/submit', async (req, res) => {
   res.json({ ok: true, item });
 });
 
-// AI 选店代理: workers.dev 域名在国内直连不通,经本后端转发到 Cloudflare Worker
+// AI 选店: DeepSeek 与 Workers AI 竞速,谁先回用谁;相同问题缓存1小时
 const aiHits = new Map();
+const aiCache = new Map();
 app.post('/api/ai', async (req, res) => {
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
   const now = Date.now();
@@ -84,25 +137,29 @@ app.post('/api/ai', async (req, res) => {
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
   const hit = aiCache.get(q);
   if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer });
+  const sys = '你是安徽天长市美食广场的推荐助手。只能从给定的店铺列表里推荐，不要编造不存在的店。根据顾客需求推荐2-3家，每家写清店名、人均、推荐理由（结合招牌菜）。语气亲切简洁，用中文回答，总长不超过180字。不要使用Markdown格式，不要加粗。如果需求和吃饭无关，礼貌地把话题拉回美食推荐。';
   try {
-    const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Origin': 'https://suzhelab.com' },
-      body: JSON.stringify({ q }),
-      signal: AbortSignal.timeout(90000),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (d.answer) aiCache.set(q, { at: Date.now(), answer: d.answer });
-    res.status(r.ok ? 200 : 502).json(d.answer ? d : { error: d.error || 'AI 暂时忙不过来，稍后再试' });
+    const answer = await Promise.any([
+      (async () => {
+        const list = (await shops()).slice()
+          .sort((a, b) => (b.reviews || 0) - (a.reviews || 0)).slice(0, 36)
+          .map(s => `${s.name}|人均${s.avgPrice ?? '?'}元|评分${s.rating ?? '?'}|招牌:${(s.signature || []).slice(0, 2).join('、')}`)
+          .join('\n');
+        return deepseek(sys, `店铺列表（店名|人均|评分|招牌菜）：\n${list}\n\n顾客需求：${q}`, 75000);
+      })(),
+      workerPost('/', { q }, 90000).then(d => {
+        if (!d.answer) throw new Error('worker empty');
+        return d.answer;
+      }),
+    ]);
+    aiCache.set(q, { at: Date.now(), answer });
+    res.json({ answer });
   } catch (e) {
     res.status(502).json({ error: 'AI 暂时忙不过来，稍后再试' });
   }
 });
 
-// AI 问答缓存: 相同问题1小时内直接返回
-const aiCache = new Map();
-
-// 今日推荐: 每天只生成一次,落盘缓存
+// 今日推荐: 每天只生成一次,落盘缓存;DeepSeek 优先,失败回退 Worker
 const DAILY_FILE = path.join(__dirname, 'daily.json');
 app.get('/api/daily', async (req, res) => {
   const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -111,25 +168,45 @@ app.get('/api/daily', async (req, res) => {
     if (saved.date === today && saved.text) return res.json(saved);
   } catch (e) {}
   try {
-    const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/daily', { signal: AbortSignal.timeout(60000) });
+    const list = await shops();
+    const seed = [...today].reduce((a, c) => a + c.charCodeAt(0), 0);
+    const picks = [0, 1, 2].map(i => list[(seed * (i + 7)) % list.length]).filter(Boolean);
+    const text = await deepseek(
+      '你是安徽天长市美食广场的编辑。写一段80字以内的「今日推荐」文案，介绍给定的3家店，语气热情亲切，不要Markdown，不要编造给定信息之外的菜品。',
+      `日期：${today}\n今日主推：\n` + picks.map(s => `${s.name}|人均${s.avgPrice ?? '?'}元|招牌:${(s.signature || []).slice(0, 3).join('、')}`).join('\n'),
+      90000
+    );
+    const out = { date: today, text };
+    fs.writeFileSync(DAILY_FILE, JSON.stringify(out));
+    return res.json(out);
+  } catch (e) { /* fall through to worker */ }
+  try {
+    const r = await fetch(WORKER + '/daily', { signal: AbortSignal.timeout(60000) });
     const d = await r.json();
     if (d.text) { fs.writeFileSync(DAILY_FILE, JSON.stringify(d)); return res.json(d); }
     res.status(502).json({ error: '今日推荐生成失败' });
   } catch (e) { res.status(502).json({ error: '今日推荐生成失败' }); }
 });
 
-// AI 语义搜索代理
+// AI 语义搜索代理;Worker 不可用(如免费额度耗尽)时回退关键词匹配
 app.post('/api/search', async (req, res) => {
   const q = clean((req.body || {}).q, 100);
   if (!q) return res.status(400).json({ error: '先输入想找的' });
   try {
-    const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/search', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Origin': 'https://suzhelab.com' },
-      body: JSON.stringify({ q }), signal: AbortSignal.timeout(30000),
-    });
-    const d = await r.json().catch(() => ({}));
-    res.status(r.ok ? 200 : 502).json(d.names ? d : { error: d.error || '搜索失败，稍后再试' });
-  } catch (e) { res.status(502).json({ error: '搜索失败，稍后再试' }); }
+    const d = await workerPost('/search', { q }, 30000);
+    if (d.names) return res.json(d);
+    throw new Error('no names');
+  } catch (e) {
+    try {
+      const list = await shops();
+      const names = list
+        .filter(s => (s.name + ' ' + (s.signature || []).join(' ') + ' ' + (s.category || '')).includes(q))
+        .slice(0, 12).map(s => s.name);
+      return res.json({ names, fallback: true });
+    } catch (e2) {
+      return res.status(502).json({ error: '搜索失败，稍后再试' });
+    }
+  }
 });
 
 app.listen(PORT, () => console.log('listening on', PORT));
