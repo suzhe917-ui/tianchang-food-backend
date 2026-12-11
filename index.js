@@ -209,4 +209,79 @@ app.post('/api/search', async (req, res) => {
   }
 });
 
+// 高德自动刷新: 每周扫一遍天长餐饮 POI,落盘缓存;无 AMAP_KEY 时返回空
+const AMAP_KEY = process.env.AMAP_KEY || '';
+const AMAP_FILE = path.join(__dirname, 'amap-cache.json');
+const AMAP_KEYWORDS = ['火锅', '烧烤', '龙虾', '面馆', '奶茶', '饭店', '农家菜', '快餐', '小吃', '蛋糕', '咖啡', '羊肉', '鱼馆', '饺子', '烧饼', '卤鹅', '麻辣烫', '西餐'];
+const CAT_RULES = [
+  [/火锅|涮|串串|麻辣烫|冒菜/, '火锅'],
+  [/烧烤|烤肉|烤串/, '烧烤'],
+  [/龙虾|海鲜|鱼馆|蟹|水产/, '龙虾海鲜'],
+  [/面馆|面条|米线|粉丝|拉面|凉皮|螺蛳粉/, '面馆米线'],
+  [/奶茶|咖啡|蛋糕|甜品|冰淇淋|茶饮|烘焙|面包|冷饮/, '甜点饮品'],
+  [/西餐|牛排|披萨|寿司|日料|料理|韩|泰国|越南|汉堡王|肯德基|麦当劳/, '西餐日韩'],
+  [/农家|土菜|私房菜|农庄/, '农家菜'],
+  [/快餐|小吃|炒饭|盖浇|汤包|饺子|馄饨|卤|烧饼|粥/, '小吃快餐'],
+];
+function guessCat(name, typ) {
+  for (const [re, c] of CAT_RULES) if (re.test(name + (typ || ''))) return c;
+  return '本地菜';
+}
+let amapRefreshing = false;
+async function refreshAmap() {
+  if (!AMAP_KEY || amapRefreshing) return;
+  amapRefreshing = true;
+  try {
+    const byId = new Map();
+    for (const kw of AMAP_KEYWORDS) {
+      for (let page = 1; page <= 2; page++) {
+        const url = 'https://restapi.amap.com/v5/place/text?' + new URLSearchParams({
+          key: AMAP_KEY, keywords: kw, region: '天长市', city_limit: 'true',
+          types: '050000', page_size: '25', page_num: String(page),
+          show_fields: 'business,photos',
+        });
+        const d = await (await fetch(url, { signal: AbortSignal.timeout(30000) })).json().catch(() => ({}));
+        const pois = d.pois || [];
+        for (const p of pois) {
+          if (!p.id || byId.has(p.id)) continue;
+          const b = p.business || {};
+          byId.set(p.id, {
+            name: (p.name || '').trim(),
+            category: guessCat(p.name || '', p.type),
+            avgPrice: b.cost ? Math.round(parseFloat(b.cost)) : null,
+            rating: b.rating ? parseFloat(b.rating) : null,
+            reviews: null,
+            address: p.address || '',
+            phone: (b.tel || '').split(';')[0].trim() || null,
+            signature: b.keytag ? [b.keytag] : [],
+            source: '高德地图',
+            sourceUrl: 'https://www.amap.com/place/' + p.id,
+            photo: (p.photos || [])[0]?.url || null,
+            hours: b.opentime_week || b.opentime_today || null,
+            amapId: p.id,
+          });
+        }
+        if (pois.length < 25) break;
+      }
+    }
+    if (byId.size >= 20) {
+      fs.writeFileSync(AMAP_FILE, JSON.stringify({ at: Date.now(), shops: [...byId.values()] }));
+    }
+  } catch (e) { /* keep stale cache */ }
+  amapRefreshing = false;
+}
+app.get('/api/amap-shops', async (req, res) => {
+  let cache = null;
+  try { cache = JSON.parse(fs.readFileSync(AMAP_FILE, 'utf8')); } catch (e) {}
+  const fresh = cache && Date.now() - cache.at < 7 * 24 * 3600 * 1000;
+  if (!fresh) refreshAmap(); // background; serve stale meanwhile
+  if (cache && cache.shops) return res.json({ shops: cache.shops, updatedAt: new Date(cache.at).toISOString() });
+  // first run: wait for the sweep so the page gets data
+  await refreshAmap();
+  try {
+    cache = JSON.parse(fs.readFileSync(AMAP_FILE, 'utf8'));
+    return res.json({ shops: cache.shops, updatedAt: new Date(cache.at).toISOString() });
+  } catch (e) { return res.json({ shops: [] }); }
+});
+
 app.listen(PORT, () => console.log('listening on', PORT));
