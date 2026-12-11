@@ -106,7 +106,7 @@ app.post('/api/submit', async (req, res) => {
   try {
     const verdict = await Promise.any([
       deepseek(
-        '你是美食网站留言审核员。判断留言是否包含广告推广、联系方式（微信/QQ/手机号）、辱骂攻击、色情、赌博、刷单兼职等违规内容。正常的美食推荐、吐槽、商家自荐介绍都算通过。只回复JSON：{"ok":true} 或 {"ok":false,"reason":"简短原因"}，不要其他文字。',
+        '你是美食网站留言审核员。判断投稿是否包含广告推广、联系方式（微信/QQ/手机号）、辱骂攻击、色情、赌博、刷单兼职等违规内容，或明显胡乱填写（店名/地址/内容语无伦次、像乱打的字符、明显不是餐馆）。正常的美食推荐、吐槽、商家自荐介绍都算通过。只回复JSON：{"ok":true} 或 {"ok":false,"reason":"简短原因"}，不要其他文字。',
         name + ' ' + content, 45000
       ).then(out => {
         const m = out.match(/\{[^}]*\}/);
@@ -117,11 +117,23 @@ app.post('/api/submit', async (req, res) => {
     ]);
     if (verdict.ok === false) return res.status(400).json({ ok: false, error: '内容未通过审核：' + (verdict.reason || '疑似广告') });
   } catch (e) { /* AI 审核不可用时放行,不阻塞投稿 */ }
-  const item = { type, name, phone, address, content, at: new Date().toISOString() };
+  const item = { type, name, phone, address, content, approved: type === 'message', at: new Date().toISOString() };
   const list = load();
   list.push(item);
   save(list.slice(-500));
   res.json({ ok: true, item });
+});
+
+// 投稿审核: 新店默认待审核,站长批准后才进店铺列表
+app.post('/api/approve', (req, res) => {
+  const token = process.env.ADMIN_TOKEN || '';
+  if (!token || (req.body || {}).token !== token) return res.status(403).json({ ok: false, error: '无权限' });
+  const name = clean((req.body || {}).name, 40);
+  const list = load();
+  let changed = 0;
+  for (const it of list) if (it.type === 'shop' && it.name === name && !it.approved) { it.approved = true; changed++; }
+  if (changed) save(list);
+  res.json({ ok: true, changed });
 });
 
 // AI 选店: DeepSeek 与 Workers AI 竞速,谁先回用谁;相同问题缓存1小时
