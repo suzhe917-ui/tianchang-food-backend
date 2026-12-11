@@ -64,4 +64,28 @@ app.post('/api/submit', (req, res) => {
   res.json({ ok: true, item });
 });
 
+// AI 选店代理: workers.dev 域名在国内直连不通,经本后端转发到 Cloudflare Worker
+const aiHits = new Map();
+app.post('/api/ai', async (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
+  const now = Date.now();
+  const arr = (aiHits.get(ip) || []).filter(t => now - t < 3600 * 1000);
+  if (arr.length >= 20) return res.status(429).json({ error: '问得太频繁了，歇一会儿再问' });
+  arr.push(now); aiHits.set(ip, arr);
+  const q = clean((req.body || {}).q, 200);
+  if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
+  try {
+    const r = await fetch('https://tianchang-food-ai.suzhe917.workers.dev/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Origin': 'https://suzhelab.com' },
+      body: JSON.stringify({ q }),
+      signal: AbortSignal.timeout(90000),
+    });
+    const d = await r.json().catch(() => ({}));
+    res.status(r.ok ? 200 : 502).json(d.answer ? d : { error: d.error || 'AI 暂时忙不过来，稍后再试' });
+  } catch (e) {
+    res.status(502).json({ error: 'AI 暂时忙不过来，稍后再试' });
+  }
+});
+
 app.listen(PORT, () => console.log('listening on', PORT));
