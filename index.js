@@ -122,7 +122,7 @@ const PROVIDERS = {
   ovh:        { url: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions', key: () => process.env.OVH_KEY || '', model: 'DeepSeek-V4.1-Flash' },
   pollinations:{ url: 'https://text.pollinations.ai/openai', key: () => process.env.POLLINATIONS_KEY || '', model: 'openai' },
   sambanova:  { url: 'https://api.sambanova.ai/v1/chat/completions', key: () => process.env.SAMBANOVA_KEY || '', model: 'gpt-oss-120b' },
-  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', key: () => process.env.OPENROUTER_KEY || '', model: 'google/gemma-4-31b-it:free' },
+  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', key: () => process.env.OPENROUTER_KEY || '', model: 'google/gemma-4-31b-it:free', models: ['google/gemma-4-31b-it:free','nvidia/nemotron-3.5-lightning:free','meta/muse-ember-1.1:free','google/gemma-4-26b-a4b-it:free'] },
   cohere:     { url: 'https://api.cohere.com/compatibility/v1/chat/completions', key: () => process.env.COHERE_KEY || '', model: 'command-a-03-2025' },
   groq:       { url: 'https://api.groq.com/openai/v1/chat/completions', key: () => process.env.GROQ_KEY || '', model: 'openai/gpt-oss-120b' },
   nvidia:     { url: 'https://integrate.api.nvidia.com/v1/chat/completions', key: () => process.env.NVIDIA_KEY || '', model: 'deepseek-ai/deepseek-v3.2' },
@@ -238,7 +238,7 @@ app.post('/api/ai', async (req, res) => {
     workers: viaWorkers,
     glm: () => withShops(glm),
     kilo: () => withShops(kilo),
-    ...Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, () => withShops((sys, usr, t) => oai(v.url, v.key(), v.model, sys, usr, t))])),
+    ...Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, () => withShops(async (sys, usr, t) => { let err; for (const m of (v.models || [v.model])) { try { return await oai(v.url, v.key(), m, sys, usr, t); } catch (e) { err = e; } } throw err; })])),
   };
   try {
     let answer, used = model;
