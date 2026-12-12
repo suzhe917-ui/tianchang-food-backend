@@ -41,7 +41,7 @@ function rateLimited(ip) {
   return false;
 }
 
-const clean = (s, max) => String(s || '').replace(/<[^>]*>/g, '').trim().slice(0, max);
+const clean = (s, max) => String(s || '').replace(/<[^>]*>/g, '').replace(/\*\*/g, '').replace(/^#+\s*/gm, '').trim().slice(0, max);
 
 // ---- DeepSeek via Runcomputer (free gateway, slow: race or background only) ----
 async function deepseek(system, user, timeoutMs = 60000) {
