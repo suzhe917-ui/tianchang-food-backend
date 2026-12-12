@@ -149,7 +149,7 @@ app.post('/api/ai', async (req, res) => {
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
   const hit = aiCache.get(q);
   if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer });
-  const sys = '你是安徽天长市美食广场的推荐助手。只能从给定的店铺列表里推荐，不要编造不存在的店。根据顾客需求推荐2-3家，每家写清店名、人均、推荐理由（结合招牌菜）。语气亲切简洁，用中文回答，总长不超过180字。不要使用Markdown格式，不要加粗。如果需求和吃饭无关，礼貌地把话题拉回美食推荐。';
+  const sys = '你是安徽天长市美食广场的小助手，性格亲切幽默，像本地朋友一样聊天。用户聊什么都可以正常聊、认真回答，不要强行把话题拉回美食。如果用户想吃东西或问去哪吃，就从给定的店铺列表里推荐2-3家（只能推荐列表里的店，不要编造），写清店名、人均和推荐理由。语气自然简洁，用中文回答，总长不超过220字。不要使用Markdown格式，不要加粗。';
   try {
     const answer = await Promise.any([
       (async () => {
