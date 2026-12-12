@@ -103,6 +103,34 @@ async function kilo(system, user, timeoutMs = 60000) {
   return text.trim();
 }
 
+// ---- generic OpenAI-compatible free providers ----
+async function oai(url, key, model, system, user, timeoutMs = 60000) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (key) headers.Authorization = 'Bearer ' + key;
+  const r = await fetch(url, {
+    method: 'POST', headers,
+    body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: 1200 }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error(model + ' ' + r.status);
+  const d = await r.json().catch(() => ({}));
+  const text = ((d.choices || [])[0] || {}).message?.content || '';
+  if (!text.trim()) throw new Error(model + ' empty');
+  return text.trim();
+}
+const PROVIDERS = {
+  ovh:        { url: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions', key: () => process.env.OVH_KEY || '', model: 'DeepSeek-V4.1-Flash' },
+  pollinations:{ url: 'https://text.pollinations.ai/openai', key: () => process.env.POLLINATIONS_KEY || '', model: 'openai' },
+  sambanova:  { url: 'https://api.sambanova.ai/v1/chat/completions', key: () => process.env.SAMBANOVA_KEY || '', model: 'DeepSeek-V3.2' },
+  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', key: () => process.env.OPENROUTER_KEY || '', model: 'deepseek/deepseek-chat-v3.1:free' },
+  cohere:     { url: 'https://api.cohere.com/compatibility/v1/chat/completions', key: () => process.env.COHERE_KEY || '', model: 'command-a-03-2025' },
+  groq:       { url: 'https://api.groq.com/openai/v1/chat/completions', key: () => process.env.GROQ_KEY || '', model: 'openai/gpt-oss-120b' },
+  nvidia:     { url: 'https://integrate.api.nvidia.com/v1/chat/completions', key: () => process.env.NVIDIA_KEY || '', model: 'deepseek-ai/deepseek-v3.2' },
+  mistral:    { url: 'https://api.mistral.ai/v1/chat/completions', key: () => process.env.MISTRAL_KEY || '', model: 'mistral-small-latest' },
+  vercel:     { url: 'https://ai-gateway.vercel.sh/v1/chat/completions', key: () => process.env.VERCEL_KEY || '', model: 'deepseek/deepseek-v3.2' },
+  gemini:     { url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key: () => process.env.GEMINI_KEY || '', model: 'gemini-3.5-flash-lite' },
+};
+
 async function workerPost(pathname, body, timeoutMs = 60000) {
   const r = await fetch(WORKER + pathname, {
     method: 'POST',
@@ -189,7 +217,7 @@ app.post('/api/ai', async (req, res) => {
   arr.push(now); aiHits.set(ip, arr);
   const q = clean((req.body || {}).q, 200);
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
-  const model = ['deepseek', 'workers', 'glm', 'kilo'].includes((req.body || {}).model) ? req.body.model : 'auto';
+  const model = ['deepseek', 'workers', 'glm', 'kilo', ...Object.keys(PROVIDERS)].includes((req.body || {}).model) ? req.body.model : 'auto';
   const cacheKey = model + '|' + q;
   const hit = aiCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer, model: hit.model });
@@ -210,11 +238,13 @@ app.post('/api/ai', async (req, res) => {
     workers: viaWorkers,
     glm: () => withShops(glm),
     kilo: () => withShops(kilo),
+    ...Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, () => withShops((sys, usr, t) => oai(v.url, v.key(), v.model, sys, usr, t))])),
   };
   try {
     let answer, used = model;
     if (model === 'auto') {
-      const racers = [routes.deepseek(), routes.workers(), routes.kilo()];
+      const racers = [routes.deepseek(), routes.workers(), routes.kilo(), routes.ovh(), routes.pollinations()];
+      for (const k of Object.keys(PROVIDERS)) if (PROVIDERS[k].key()) racers.push(routes[k]());
       if (ZAI_KEY) racers.push(routes.glm());
       answer = await Promise.any(racers);
       used = 'auto';
@@ -225,7 +255,8 @@ app.post('/api/ai', async (req, res) => {
     res.json({ answer, model: used });
   } catch (e) {
     console.log('api/ai error', model, e && e.message, e && e.cause && e.cause.message);
-    if (model === 'glm' && !ZAI_KEY) return res.status(503).json({ error: 'GLM 还没接通，换个模型试试' });
+    if (model === 'glm' && !ZAI_KEY) return res.json({ error: 'GLM 还没接通，换个模型试试' });
+    if (PROVIDERS[model] && !PROVIDERS[model].key() && !['ovh', 'pollinations'].includes(model)) return res.json({ error: '这个模型还没接通（没填 key），换个模型试试' });
     res.json({ error: '这个模型暂时忙不过来，换个模型或稍后再试' });
   }
 });
