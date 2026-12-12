@@ -64,18 +64,19 @@ async function deepseek(system, user, timeoutMs = 60000) {
 }
 
 // ---- GLM via Z.AI (free Flash models, env ZAI_KEY) ----
-async function glm(system, user, timeoutMs = 60000) {
+async function glm(system, user, timeoutMs = 60000, retried = false) {
   if (!ZAI_KEY) throw new Error('no zai key');
   const r = await fetch('https://api.z.ai/api/paas/v4/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ZAI_KEY },
     body: JSON.stringify({
-      model: 'glm-4.7-flash',
+      model: 'glm-4.5-flash',
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
       max_tokens: 1500,
     }),
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (r.status === 429) { await new Promise(x => setTimeout(x, 4000)); if (!retried) return glm(system, user, timeoutMs, true); throw new Error('glm 429'); }
   if (!r.ok) throw new Error('glm ' + r.status);
   const d = await r.json();
   const text = ((d.choices || [])[0] || {}).message?.content || '';
