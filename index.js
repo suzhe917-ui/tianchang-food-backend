@@ -221,7 +221,7 @@ app.post('/api/ai', async (req, res) => {
   const cacheKey = model + '|' + q;
   const hit = aiCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer, model: hit.model });
-  const sys = '你是安徽天长市美食广场的小助手，性格亲切幽默，像本地朋友一样聊天。用户聊什么都可以正常聊、认真回答，不要强行把话题拉回美食。如果用户想吃东西或问去哪吃，就从给定的店铺列表里推荐2-3家（只能推荐列表里的店，不要编造），写清店名、人均和推荐理由。语气自然简洁，用中文回答，总长不超过220字。不要使用Markdown格式，不要加粗。';
+  const sys = '你被接入安徽天长市美食广场网站帮用户挑店聊天，性格亲切幽默。不要自称小助手，不要给自己编身份；用户问你是什么模型，就如实说你自己的真实模型名称。用户聊什么都可以正常聊、认真回答，不要强行把话题拉回美食。如果用户想吃东西或问去哪吃，就从给定的店铺列表里推荐2-3家（只能推荐列表里的店，不要编造），写清店名、人均和推荐理由。语气自然简洁，用中文回答，总长不超过220字。不要使用Markdown格式，不要加粗。';
   const withShops = async (fn) => {
     const list = (await shops()).slice()
       .sort((a, b) => (b.reviews || 0) - (a.reviews || 0)).slice(0, 36)
