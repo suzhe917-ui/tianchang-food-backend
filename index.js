@@ -12,6 +12,7 @@ const DATA_FILE = path.join(__dirname, 'data.json');
 const WORKER = 'https://tianchang-food-ai.suzhe917.workers.dev';
 const DATA_URL = 'https://tianchang-food.go.altare.global/';
 const DS_KEY = process.env.RUNCOMPUTER_KEY || '';
+const ZAI_KEY = process.env.ZAI_KEY || '';
 
 app.use(express.json({ limit: '16kb' }));
 app.use((req, res, next) => {
@@ -59,6 +60,26 @@ async function deepseek(system, user, timeoutMs = 60000) {
   const d = await r.json();
   const text = ((d.choices || [])[0] || {}).message?.content || '';
   if (!text.trim()) throw new Error('deepseek empty');
+  return text.trim();
+}
+
+// ---- GLM via Z.AI (free Flash models, env ZAI_KEY) ----
+async function glm(system, user, timeoutMs = 60000) {
+  if (!ZAI_KEY) throw new Error('no zai key');
+  const r = await fetch('https://api.z.ai/api/paas/v4/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ZAI_KEY },
+    body: JSON.stringify({
+      model: 'glm-4.7-flash',
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      max_tokens: 1500,
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error('glm ' + r.status);
+  const d = await r.json();
+  const text = ((d.choices || [])[0] || {}).message?.content || '';
+  if (!text.trim()) throw new Error('glm empty');
   return text.trim();
 }
 
@@ -147,27 +168,42 @@ app.post('/api/ai', async (req, res) => {
   arr.push(now); aiHits.set(ip, arr);
   const q = clean((req.body || {}).q, 200);
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
-  const hit = aiCache.get(q);
-  if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer });
+  const model = ['deepseek', 'workers', 'glm'].includes((req.body || {}).model) ? req.body.model : 'auto';
+  const cacheKey = model + '|' + q;
+  const hit = aiCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer, model: hit.model });
   const sys = '你是安徽天长市美食广场的小助手，性格亲切幽默，像本地朋友一样聊天。用户聊什么都可以正常聊、认真回答，不要强行把话题拉回美食。如果用户想吃东西或问去哪吃，就从给定的店铺列表里推荐2-3家（只能推荐列表里的店，不要编造），写清店名、人均和推荐理由。语气自然简洁，用中文回答，总长不超过220字。不要使用Markdown格式，不要加粗。';
+  const withShops = async (fn) => {
+    const list = (await shops()).slice()
+      .sort((a, b) => (b.reviews || 0) - (a.reviews || 0)).slice(0, 36)
+      .map(s => `${s.name}|人均${s.avgPrice ?? '?'}元|评分${s.rating ?? '?'}|招牌:${(s.signature || []).slice(0, 2).join('、')}`)
+      .join('\n');
+    return fn(sys, `店铺列表（店名|人均|评分|招牌菜）：\n${list}\n\n用户说：${q}`, 75000);
+  };
+  const viaWorkers = () => workerPost('/', { q }, 90000).then(d => {
+    if (!d.answer || d.answer.includes('暂时没想好')) throw new Error('worker empty');
+    return d.answer;
+  });
+  const routes = {
+    deepseek: () => withShops(deepseek),
+    workers: viaWorkers,
+    glm: () => withShops(glm),
+  };
   try {
-    const answer = await Promise.any([
-      (async () => {
-        const list = (await shops()).slice()
-          .sort((a, b) => (b.reviews || 0) - (a.reviews || 0)).slice(0, 36)
-          .map(s => `${s.name}|人均${s.avgPrice ?? '?'}元|评分${s.rating ?? '?'}|招牌:${(s.signature || []).slice(0, 2).join('、')}`)
-          .join('\n');
-        return deepseek(sys, `店铺列表（店名|人均|评分|招牌菜）：\n${list}\n\n顾客需求：${q}`, 75000);
-      })(),
-      workerPost('/', { q }, 90000).then(d => {
-        if (!d.answer || d.answer.includes('暂时没想好')) throw new Error('worker empty');
-        return d.answer;
-      }),
-    ]);
-    aiCache.set(q, { at: Date.now(), answer });
-    res.json({ answer });
+    let answer, used = model;
+    if (model === 'auto') {
+      const racers = [routes.deepseek(), routes.workers()];
+      if (ZAI_KEY) racers.push(routes.glm());
+      answer = await Promise.any(racers);
+      used = 'auto';
+    } else {
+      answer = await routes[model]();
+    }
+    aiCache.set(cacheKey, { at: Date.now(), answer, model: used });
+    res.json({ answer, model: used });
   } catch (e) {
-    res.status(502).json({ error: 'AI 暂时忙不过来，稍后再试' });
+    if (model === 'glm' && !ZAI_KEY) return res.status(503).json({ error: 'GLM 还没接通，换个模型试试' });
+    res.status(502).json({ error: '这个模型暂时忙不过来，换个模型或稍后再试' });
   }
 });
 
