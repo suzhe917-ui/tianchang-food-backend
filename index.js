@@ -127,7 +127,7 @@ const PROVIDERS = {
   groq:       { url: 'https://api.groq.com/openai/v1/chat/completions', key: () => process.env.GROQ_KEY || '', model: 'openai/gpt-oss-120b' },
   nvidia:     { url: 'https://integrate.api.nvidia.com/v1/chat/completions', key: () => process.env.NVIDIA_KEY || '', model: 'deepseek-ai/deepseek-v3.2' },
   mistral:    { url: 'https://api.mistral.ai/v1/chat/completions', key: () => process.env.MISTRAL_KEY || '', model: 'mistral-small-latest' },
-  vercel:     { url: 'https://ai-gateway.vercel.sh/v1/chat/completions', key: () => process.env.VERCEL_KEY || '', model: 'deepseek/deepseek-v3.2' },
+  vercel:     { url: 'https://ai-gateway.vercel.sh/v1/chat/completions', key: () => process.env.VERCEL_KEY || '', model: 'nvidia/nemotron-3.5-lightning-free', models: ['nvidia/nemotron-3.5-lightning-free','recursive/flint-v1.1','reflection/beam-contributor','google/gemini-2.5-flash'] },
   gemini:     { url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key: () => process.env.GEMINI_KEY || '', model: 'gemini-3.5-flash-lite' },
 };
 
