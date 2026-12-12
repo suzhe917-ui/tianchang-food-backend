@@ -213,7 +213,7 @@ app.post('/api/ai', async (req, res) => {
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
   const now = Date.now();
   const arr = (aiHits.get(ip) || []).filter(t => now - t < 3600 * 1000);
-  if (arr.length >= 20) return res.status(429).json({ error: '问得太频繁了，歇一会儿再问' });
+  if (arr.length >= 300) return res.status(429).json({ error: '问得太频繁了，歇一会儿再问' });
   arr.push(now); aiHits.set(ip, arr);
   const q = clean((req.body || {}).q, 200);
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
