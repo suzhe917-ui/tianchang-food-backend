@@ -271,8 +271,8 @@ app.get('/api/daily', async (req, res) => {
   } catch (e) {}
   try {
     const list = await shops();
-    const seed = [...today].reduce((a, c) => a + c.charCodeAt(0), 0);
-    const picks = [0, 1, 2].map(i => list[(seed * (i + 7)) % list.length]).filter(Boolean);
+    const seed = [...today].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+    const picks = [0, 1, 2].map(i => list[(seed * (i * 2654435761 % 100000 + 97)) % list.length]).filter(Boolean);
     const text = await deepseek(
       '你是安徽天长市美食广场的编辑。写一段80字以内的「今日推荐」文案，介绍给定的3家店，语气热情亲切，不要Markdown，不要编造给定信息之外的菜品。',
       `日期：${today}\n今日主推：\n` + picks.map(s => `${s.name}|人均${s.avgPrice ?? '?'}元|招牌:${(s.signature || []).slice(0, 3).join('、')}`).join('\n'),
