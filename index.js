@@ -83,6 +83,25 @@ async function glm(system, user, timeoutMs = 60000) {
   return text.trim();
 }
 
+// ---- Kilo AI Gateway anonymous free tier (no key, 200 req/hr/IP) ----
+async function kilo(system, user, timeoutMs = 60000) {
+  const r = await fetch('https://ai-gateway.kilo.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'kilo-auto/free',
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      max_tokens: 1500,
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error('kilo ' + r.status);
+  const d = await r.json();
+  const text = ((d.choices || [])[0] || {}).message?.content || '';
+  if (!text.trim()) throw new Error('kilo empty');
+  return text.trim();
+}
+
 async function workerPost(pathname, body, timeoutMs = 60000) {
   const r = await fetch(WORKER + pathname, {
     method: 'POST',
@@ -169,7 +188,7 @@ app.post('/api/ai', async (req, res) => {
   arr.push(now); aiHits.set(ip, arr);
   const q = clean((req.body || {}).q, 200);
   if (!q) return res.status(400).json({ error: '先说说你想吃什么' });
-  const model = ['deepseek', 'workers', 'glm'].includes((req.body || {}).model) ? req.body.model : 'auto';
+  const model = ['deepseek', 'workers', 'glm', 'kilo'].includes((req.body || {}).model) ? req.body.model : 'auto';
   const cacheKey = model + '|' + q;
   const hit = aiCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 3600 * 1000) return res.json({ answer: hit.answer, model: hit.model });
@@ -189,11 +208,12 @@ app.post('/api/ai', async (req, res) => {
     deepseek: () => withShops(deepseek),
     workers: viaWorkers,
     glm: () => withShops(glm),
+    kilo: () => withShops(kilo),
   };
   try {
     let answer, used = model;
     if (model === 'auto') {
-      const racers = [routes.deepseek(), routes.workers()];
+      const racers = [routes.deepseek(), routes.workers(), routes.kilo()];
       if (ZAI_KEY) racers.push(routes.glm());
       answer = await Promise.any(racers);
       used = 'auto';
@@ -205,7 +225,7 @@ app.post('/api/ai', async (req, res) => {
   } catch (e) {
     console.log('api/ai error', model, e && e.message, e && e.cause && e.cause.message);
     if (model === 'glm' && !ZAI_KEY) return res.status(503).json({ error: 'GLM 还没接通，换个模型试试' });
-    res.status(502).json({ error: '这个模型暂时忙不过来，换个模型或稍后再试' });
+    res.json({ error: '这个模型暂时忙不过来，换个模型或稍后再试' });
   }
 });
 
