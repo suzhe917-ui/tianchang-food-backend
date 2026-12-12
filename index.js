@@ -161,6 +161,7 @@ app.post('/api/approve', (req, res) => {
 const aiHits = new Map();
 const aiCache = new Map();
 app.post('/api/ai', async (req, res) => {
+  console.log('api/ai hit', JSON.stringify(req.body || {}).slice(0, 120));
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
   const now = Date.now();
   const arr = (aiHits.get(ip) || []).filter(t => now - t < 3600 * 1000);
@@ -202,6 +203,7 @@ app.post('/api/ai', async (req, res) => {
     aiCache.set(cacheKey, { at: Date.now(), answer, model: used });
     res.json({ answer, model: used });
   } catch (e) {
+    console.log('api/ai error', model, e && e.message, e && e.cause && e.cause.message);
     if (model === 'glm' && !ZAI_KEY) return res.status(503).json({ error: 'GLM 还没接通，换个模型试试' });
     res.status(502).json({ error: '这个模型暂时忙不过来，换个模型或稍后再试' });
   }
