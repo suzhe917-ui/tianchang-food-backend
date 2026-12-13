@@ -251,6 +251,7 @@ app.post('/api/ai', async (req, res) => {
     } else {
       answer = await routes[model]();
     }
+    answer = clean(answer, 4000);
     aiCache.set(cacheKey, { at: Date.now(), answer, model: used });
     res.json({ answer, model: used });
   } catch (e) {
@@ -267,7 +268,7 @@ app.get('/api/daily', async (req, res) => {
   const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   try {
     const saved = JSON.parse(fs.readFileSync(DAILY_FILE, 'utf8'));
-    if (saved.date === today && saved.text) return res.json(saved);
+    if (saved.date === today && saved.text) return res.json({ date: saved.date, text: clean(saved.text, 1000) });
   } catch (e) {}
   try {
     const list = await shops();
@@ -278,14 +279,14 @@ app.get('/api/daily', async (req, res) => {
       `日期：${today}\n今日主推：\n` + picks.map(s => `${s.name}|人均${s.avgPrice ?? '?'}元|招牌:${(s.signature || []).slice(0, 3).join('、')}`).join('\n'),
       90000
     );
-    const out = { date: today, text };
+    const out = { date: today, text: clean(text, 1000) };
     fs.writeFileSync(DAILY_FILE, JSON.stringify(out));
     return res.json(out);
   } catch (e) { /* fall through to worker */ }
   try {
     const r = await fetch(WORKER + '/daily', { signal: AbortSignal.timeout(60000) });
     const d = await r.json();
-    if (d.text) { fs.writeFileSync(DAILY_FILE, JSON.stringify(d)); return res.json(d); }
+    if (d.text) { d.text = clean(d.text, 1000); fs.writeFileSync(DAILY_FILE, JSON.stringify(d)); return res.json(d); }
     res.status(502).json({ error: '今日推荐生成失败' });
   } catch (e) { res.status(502).json({ error: '今日推荐生成失败' }); }
 });
